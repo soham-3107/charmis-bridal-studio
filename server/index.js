@@ -64,9 +64,9 @@ app.post('/api/auth/send-otp', async (req, res) => {
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // Expires in 5 minutes
 
   try {
-    // Save/overwrite OTP in database
+    // Save/overwrite OTP in database (using ON CONFLICT for PostgreSQL)
     await query(
-      'INSERT INTO otps (phone, code, expires_at) VALUES ($1, $2, $3)',
+      'INSERT INTO otps (phone, code, expires_at) VALUES ($1, $2, $3) ON CONFLICT (phone) DO UPDATE SET code = $2, expires_at = $3, created_at = NOW()',
       [phone, code, expiresAt.toISOString()]
     );
 
