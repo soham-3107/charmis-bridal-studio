@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import jwt from 'jsonwebtoken';
 import axios from 'axios';
+import crypto from 'crypto';
 import { query, initializeDatabase } from './db.js';
 
 dotenv.config();
@@ -11,6 +12,8 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'supersecretjwtkeyforcharmisbridalstudio123!';
 const FAST2SMS_API_KEY = process.env.FAST2SMS_API_KEY || 'mock';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 
 app.use(cors());
 app.use(express.json());
@@ -39,12 +42,20 @@ function authenticateToken(req, res, next) {
   });
 }
 
+// Helper to clean and validate 10-digit Indian mobile numbers
+function sanitizePhone(rawPhone) {
+  if (!rawPhone) return null;
+  const digits = String(rawPhone).replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  return digits.slice(-10);
+}
+
 // --- AUTH ENDPOINTS ---
 
 // Send OTP
 app.post('/api/auth/send-otp', async (req, res) => {
-  const { phone } = req.body;
-  if (!phone || phone.length < 10) {
+  const phone = sanitizePhone(req.body.phone);
+  if (!phone) {
     return res.status(400).json({ error: 'Invalid 10-digit phone number' });
   }
 
@@ -94,7 +105,9 @@ app.post('/api/auth/send-otp', async (req, res) => {
 
 // Verify OTP
 app.post('/api/auth/verify-otp', async (req, res) => {
-  const { phone, code, name } = req.body;
+  const phone = sanitizePhone(req.body.phone);
+  const code = req.body.code ? String(req.body.code).trim() : '';
+  const name = req.body.name ? String(req.body.name).trim() : '';
 
   if (!phone || !code) {
     return res.status(400).json({ error: 'Phone and verification code are required' });
@@ -115,8 +128,9 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       return res.status(400).json({ error: 'Verification code has expired' });
     }
 
-    // Check matching code (we also support backdoor code '1234' for developer testing)
-    if (dbCode !== code && code !== '1234') {
+    // Check matching code (in production, only the real random code is accepted; in dev, '1234' is allowed for testing)
+    const isBackdoorAllowed = !IS_PRODUCTION && code === '1234';
+    if (dbCode !== code && !isBackdoorAllowed) {
       return res.status(400).json({ error: 'Incorrect verification code' });
     }
 
@@ -215,6 +229,22 @@ app.get('/api/academy', async (req, res) => {
   }
 });
 
+// Public endpoint for currently active offers (no auth, no-cache)
+app.get('/api/offers/active', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  try {
+    const now = new Date().toISOString();
+    const activeOffersRes = await query(
+      'SELECT * FROM offers WHERE is_active = true AND start_date <= $1 AND end_date >= $2 ORDER BY created_at DESC',
+      [now, now]
+    );
+    res.json(activeOffersRes.rows);
+  } catch (err) {
+    console.error('Error fetching active offers', err);
+    res.status(500).json({ error: 'Failed to retrieve active offers' });
+  }
+});
+
 
 // --- FAVORITES ENDPOINTS ---
 
@@ -297,7 +327,8 @@ async function sendConfirmationSMS(phone, name, itemName, isPaid, price) {
 // --- LEADS / BOOKINGS ENDPOINTS ---
 
 app.post('/api/leads', async (req, res) => {
-  const { customer_phone, item_name, category, price, payment_status, payment_id } = req.body;
+  const customer_phone = sanitizePhone(req.body.customer_phone);
+  const { item_name, category, price, payment_status, payment_id } = req.body;
 
   if (!customer_phone || !item_name || !category || !price) {
     return res.status(400).json({ error: 'Missing booking request parameters' });
@@ -329,7 +360,19 @@ app.post('/api/leads', async (req, res) => {
 });
 
 
-// --- ADMIN PANELS ENDPOINTS (Phase 2 & Catalog management preview) ---
+// --- ADMIN PANELS ENDPOINTS ---
+
+// Admin Login Verification
+app.post('/api/admin/login', (req, res) => {
+  const { password } = req.body;
+  if (!password) {
+    return res.status(400).json({ error: 'Password is required' });
+  }
+  if (password !== ADMIN_PASSWORD) {
+    return res.status(401).json({ error: 'Incorrect administrator password' });
+  }
+  res.json({ success: true, message: 'Authentication successful' });
+});
 
 // Get all leads
 app.get('/api/admin/leads', async (req, res) => {
@@ -378,17 +421,215 @@ app.patch('/api/admin/leads/:id', async (req, res) => {
   }
 });
 
+// Delete lead
+app.delete('/api/admin/leads/:id', async (req, res) => {
+  const { id } = req.params;
+  try {
+    await query('DELETE FROM leads WHERE id = $1', [id]);
+    res.json({ success: true, message: 'Lead deleted successfully' });
+  } catch (err) {
+    console.error('Admin error deleting lead', err);
+    res.status(500).json({ error: 'Failed to delete lead' });
+  }
+});
+
+// Delete registered customer
+app.delete('/api/admin/customers/:phone', async (req, res) => {
+  const { phone } = req.params;
+  try {
+    await query('DELETE FROM customers WHERE phone = $1', [phone]);
+    await query('DELETE FROM leads WHERE customer_phone = $1', [phone]);
+    res.json({ success: true, message: 'Customer deleted successfully' });
+  } catch (err) {
+    console.error('Admin error deleting customer', err);
+    res.status(500).json({ error: 'Failed to delete customer' });
+  }
+});
+
+// --- OFFERS MANAGEMENT ENDPOINTS ---
+
+function validateOfferPayload(body) {
+  const { title, discount_value, start_date, end_date, applies_to_type, discount_type } = body;
+  if (!title || discount_value === undefined || discount_value === null || discount_value === '' || !start_date || !end_date || !applies_to_type) {
+    return 'Title, discount value, start date, end date, and applies_to_type are required';
+  }
+
+  const start = new Date(start_date);
+  const end = new Date(end_date);
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+    return 'Invalid start or end date';
+  }
+  if (end <= start) {
+    return 'End date must be after start date';
+  }
+
+  const num = Number(discount_value);
+  if (isNaN(num) || num <= 0) {
+    return 'Discount value must be greater than 0';
+  }
+  if (discount_type === 'percent' && num > 100) {
+    return 'Percentage discount cannot exceed 100%';
+  }
+
+  return null;
+}
+
+// List all offers for admin dashboard (active/upcoming first)
+app.get('/api/admin/offers', async (req, res) => {
+  try {
+    const offersRes = await query(
+      'SELECT * FROM offers ORDER BY CASE WHEN is_active = true AND end_date >= NOW() THEN 0 ELSE 1 END ASC, start_date ASC, created_at DESC'
+    );
+    res.json(offersRes.rows);
+  } catch (err) {
+    console.error('Admin error fetching offers', err);
+    res.status(500).json({ error: 'Failed to retrieve offers' });
+  }
+});
+
+// Create new offer
+app.post('/api/admin/offers', async (req, res) => {
+  const validationError = validateOfferPayload(req.body);
+  if (validationError) {
+    return res.status(400).json({ error: validationError });
+  }
+
+  const {
+    title,
+    festival_name = 'Custom',
+    discount_type = 'percent',
+    discount_value,
+    applies_to_type,
+    applies_to_value,
+    start_date,
+    end_date,
+    banner_text = '',
+    is_active = true
+  } = req.body;
+
+  const id = crypto.randomUUID();
+  try {
+    const insertRes = await query(
+      'INSERT INTO offers (id, title, festival_name, discount_type, discount_value, applies_to_type, applies_to_value, start_date, end_date, banner_text, is_active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *',
+      [
+        id,
+        title,
+        festival_name,
+        discount_type,
+        Number(discount_value),
+        applies_to_type,
+        applies_to_type === 'all' ? null : (applies_to_value || null),
+        new Date(start_date).toISOString(),
+        new Date(end_date).toISOString(),
+        banner_text || '',
+        is_active
+      ]
+    );
+    res.status(201).json(insertRes.rows[0]);
+  } catch (err) {
+    console.error('Admin error creating offer', err);
+    res.status(500).json({ error: 'Failed to create offer' });
+  }
+});
+
+// Edit existing offer
+app.put('/api/admin/offers/:id', async (req, res) => {
+  const { id } = req.params;
+  const validationError = validateOfferPayload(req.body);
+  if (validationError) {
+    return res.status(400).json({ error: validationError });
+  }
+
+  const {
+    title,
+    festival_name = 'Custom',
+    discount_type = 'percent',
+    discount_value,
+    applies_to_type,
+    applies_to_value,
+    start_date,
+    end_date,
+    banner_text = ''
+  } = req.body;
+
+  try {
+    const updateRes = await query(
+      'UPDATE offers SET title = $1, festival_name = $2, discount_type = $3, discount_value = $4, applies_to_type = $5, applies_to_value = $6, start_date = $7, end_date = $8, banner_text = $9 WHERE id = $10 RETURNING *',
+      [
+        title,
+        festival_name,
+        discount_type,
+        Number(discount_value),
+        applies_to_type,
+        applies_to_type === 'all' ? null : (applies_to_value || null),
+        new Date(start_date).toISOString(),
+        new Date(end_date).toISOString(),
+        banner_text || '',
+        id
+      ]
+    );
+    if (!updateRes || updateRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Offer not found' });
+    }
+    res.json(updateRes.rows[0]);
+  } catch (err) {
+    console.error('Admin error updating offer', err);
+    res.status(500).json({ error: 'Failed to update offer' });
+  }
+});
+
+// End sale immediately ("End Sale Now" button)
+app.patch('/api/admin/offers/:id/close', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const now = new Date().toISOString();
+    const closeRes = await query(
+      'UPDATE offers SET is_active = false, end_date = $1 WHERE id = $2 RETURNING *',
+      [now, id]
+    );
+    if (!closeRes || closeRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Offer not found' });
+    }
+    res.json(closeRes.rows[0]);
+  } catch (err) {
+    console.error('Admin error closing offer', err);
+    res.status(500).json({ error: 'Failed to end offer sale' });
+  }
+});
+
+// Soft delete offer
+app.delete('/api/admin/offers/:id', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const delRes = await query(
+      'UPDATE offers SET is_active = false WHERE id = $1 RETURNING *',
+      [id]
+    );
+    if (!delRes || delRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Offer not found' });
+    }
+    res.json({ success: true, message: 'Offer deleted successfully' });
+  } catch (err) {
+    console.error('Admin error deleting offer', err);
+    res.status(500).json({ error: 'Failed to delete offer' });
+  }
+});
+
 // Edit Catalog Items (PUT, POST, DELETE)
 
 // Services CRUD
 app.put('/api/admin/catalog/services/:id', async (req, res) => {
   const { id } = req.params;
   const { name, price, desc } = req.body;
+  if (!name || !price) return res.status(400).json({ error: 'Name and price are required' });
   try {
     const editRes = await query(
       'UPDATE services SET name = $1, price = $2, "desc" = $3 WHERE id = $4 RETURNING *',
       [name, price, desc, id]
     );
+    if (!editRes || editRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Service not found' });
+    }
     res.json(editRes.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Failed to edit service' });
@@ -397,11 +638,12 @@ app.put('/api/admin/catalog/services/:id', async (req, res) => {
 
 app.post('/api/admin/catalog/services', async (req, res) => {
   const { name, price, desc, category } = req.body;
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
+  if (!name || !price) return res.status(400).json({ error: 'Name and price are required' });
+  const id = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
   try {
     const addRes = await query(
       'INSERT INTO services (id, name, price, "desc", category) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-      [id, name, price, desc, category]
+      [id, name, price, desc || '', category || 'Hair Styling']
     );
     res.json(addRes.rows[0]);
   } catch (err) {
@@ -416,6 +658,9 @@ app.delete('/api/admin/catalog/services/:id', async (req, res) => {
       'UPDATE services SET is_active = false WHERE id = $1 RETURNING *',
       [id]
     );
+    if (!delRes || delRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Service not found' });
+    }
     res.json(delRes.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Failed to delete service' });
@@ -426,11 +671,15 @@ app.delete('/api/admin/catalog/services/:id', async (req, res) => {
 app.put('/api/admin/catalog/products/:id', async (req, res) => {
   const { id } = req.params;
   const { name, price, desc } = req.body;
+  if (!name || !price) return res.status(400).json({ error: 'Name and price are required' });
   try {
     const editRes = await query(
       'UPDATE products SET name = $1, price = $2, "desc" = $3 WHERE id = $4 RETURNING *',
       [name, price, desc, id]
     );
+    if (!editRes || editRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
     res.json(editRes.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Failed to edit product' });
@@ -439,11 +688,12 @@ app.put('/api/admin/catalog/products/:id', async (req, res) => {
 
 app.post('/api/admin/catalog/products', async (req, res) => {
   const { name, price, desc, category } = req.body;
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
+  if (!name || !price) return res.status(400).json({ error: 'Name and price are required' });
+  const id = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
   try {
     const addRes = await query(
       'INSERT INTO products (id, name, price, "desc", category) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-      [id, name, price, desc, category]
+      [id, name, price, desc || '', category || 'Hair']
     );
     res.json(addRes.rows[0]);
   } catch (err) {
@@ -458,6 +708,9 @@ app.delete('/api/admin/catalog/products/:id', async (req, res) => {
       'UPDATE products SET is_active = false WHERE id = $1 RETURNING *',
       [id]
     );
+    if (!delRes || delRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
     res.json(delRes.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Failed to delete product' });
@@ -468,11 +721,15 @@ app.delete('/api/admin/catalog/products/:id', async (req, res) => {
 app.put('/api/admin/catalog/academy/:id', async (req, res) => {
   const { id } = req.params;
   const { name, price, duration, desc } = req.body;
+  if (!name || !price) return res.status(400).json({ error: 'Name and price are required' });
   try {
     const editRes = await query(
       'UPDATE academy SET name = $1, price = $2, duration = $3, "desc" = $4 WHERE id = $5 RETURNING *',
-      [name, price, duration, desc, id]
+      [name, price, duration || '', desc || '', id]
     );
+    if (!editRes || editRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Academy course not found' });
+    }
     res.json(editRes.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Failed to edit academy course' });
@@ -481,11 +738,12 @@ app.put('/api/admin/catalog/academy/:id', async (req, res) => {
 
 app.post('/api/admin/catalog/academy', async (req, res) => {
   const { name, price, duration, desc, features } = req.body;
-  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
+  if (!name || !price) return res.status(400).json({ error: 'Name and price are required' });
+  const id = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
   try {
     const addRes = await query(
       'INSERT INTO academy (id, name, price, duration, "desc", features) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-      [id, name, price, duration, desc, features || []]
+      [id, name, price, duration || '', desc || '', Array.isArray(features) ? features : []]
     );
     res.json(addRes.rows[0]);
   } catch (err) {
@@ -500,8 +758,13 @@ app.delete('/api/admin/catalog/academy/:id', async (req, res) => {
       'UPDATE academy SET is_active = false WHERE id = $1 RETURNING *',
       [id]
     );
+    if (!delRes || delRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Academy course not found' });
+    }
     res.json(delRes.rows[0]);
   } catch (err) {
     res.status(500).json({ error: 'Failed to delete academy course' });
   }
 });
+
+export default app;

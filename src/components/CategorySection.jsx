@@ -19,14 +19,14 @@ export default function CategorySection({
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           <span>{category}</span>
           <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: 500, fontFamily: 'var(--font-sans)', marginTop: '2px' }}>
-            {items.length} {items.length === 1 ? 'service' : 'services'} available
+            {(items || []).length} {(items || []).length === 1 ? 'service' : 'services'} available
           </span>
         </div>
         <ChevronDown size={18} className="accordion-icon" />
       </button>
       
       <div className="accordion-content">
-        {items.map((item) => (
+        {(items || []).map((item) => (
           <ServiceCard
             key={item.id}
             item={item}

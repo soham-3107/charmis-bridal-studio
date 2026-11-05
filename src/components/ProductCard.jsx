@@ -8,7 +8,8 @@ export default function ProductCard({
   onToggleFavorite, 
   isSelected, 
   onToggleSelect, 
-  onBookNow 
+  onBookNow,
+  offer = null
 }) {
   
   const getProductImage = (cat) => {
@@ -47,8 +48,37 @@ export default function ProductCard({
       <div className="card-middle">
         <div className="item-title-row">
           <h4 className="item-name">{item.name}</h4>
-          <span className="item-price">{item.price}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+            {offer ? (
+              <>
+                <span style={{ textDecoration: 'line-through', opacity: 0.5, fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  {item.price}
+                </span>
+                <span className="item-price" style={{ color: '#B45309', fontWeight: 700 }}>
+                  ₹{offer.discountedPrice.toLocaleString('en-IN')}{item.price && item.price.includes('+') ? '+' : ''}
+                </span>
+              </>
+            ) : (
+              <span className="item-price">{item.price}</span>
+            )}
+          </div>
         </div>
+        {offer && (
+          <div style={{ marginBottom: '0.25rem' }}>
+            <span style={{
+              display: 'inline-block',
+              backgroundColor: '#FEF3C7',
+              color: '#92400E',
+              fontSize: '0.62rem',
+              fontWeight: 700,
+              padding: '0.1rem 0.4rem',
+              borderRadius: '4px',
+              border: '1px solid #FCD34D'
+            }}>
+              🎉 {offer.discount_type === 'percent' ? `${offer.discount_value}% OFF` : `₹${offer.discount_value} OFF`} • {offer.title}
+            </span>
+          </div>
+        )}
         <p className="item-desc">{item.desc}</p>
       </div>
 

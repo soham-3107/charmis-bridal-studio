@@ -14,7 +14,11 @@ import {
   ChevronRight,
   ShieldCheck,
   ShoppingBag,
-  Scissors
+  Scissors,
+  Tag,
+  Sparkles,
+  Calendar,
+  AlertCircle
 } from 'lucide-react';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000';
@@ -52,14 +56,42 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
     features: ''
   });
 
-  // Verify passcode
-  const handleLogin = (e) => {
+  // Festive Season Offers state
+  const [offers, setOffers] = useState([]);
+  const [loadingOffers, setLoadingOffers] = useState(false);
+  const [isOfferFormOpen, setIsOfferFormOpen] = useState(false);
+  const [editingOffer, setEditingOffer] = useState(null);
+  const [offerError, setOfferError] = useState('');
+  const [offerForm, setOfferForm] = useState({
+    festival_name: 'Diwali',
+    title: 'Diwali Special',
+    discount_type: 'percent',
+    discount_value: '20',
+    applies_to_type: 'all',
+    applies_to_value: '',
+    start_date: '',
+    end_date: '',
+    banner_text: ''
+  });
+
+  // Verify passcode via backend API
+  const handleLogin = async (e) => {
     e.preventDefault();
-    if (password === 'admin123') {
+    setLoginError('');
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Incorrect administrator password');
+      }
       setIsAdmin(true);
       setLoginError('');
-    } else {
-      setLoginError('Invalid administrator passcode.');
+    } catch (err) {
+      setLoginError(err.message || 'Login failed. Please check your password.');
     }
   };
 
@@ -115,13 +147,193 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
     }
   };
 
+  // Fetch all festive offers
+  const fetchOffers = async () => {
+    setLoadingOffers(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/offers`);
+      if (res.ok) {
+        const data = await res.json();
+        setOffers(data);
+      }
+    } catch (err) {
+      console.error('Failed to fetch offers', err);
+    } finally {
+      setLoadingOffers(false);
+    }
+  };
+
   useEffect(() => {
     if (isAdmin) {
       fetchLeads();
       fetchCatalogData();
       fetchCustomers();
+      fetchOffers();
     }
   }, [isAdmin]);
+
+  const toDatetimeLocal = (dateString) => {
+    if (!dateString) return '';
+    const d = new Date(dateString);
+    if (isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  const startAddOffer = () => {
+    setEditingOffer(null);
+    const now = new Date();
+    const nextWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    setOfferForm({
+      festival_name: 'Diwali',
+      title: 'Diwali Special',
+      discount_type: 'percent',
+      discount_value: '20',
+      applies_to_type: 'all',
+      applies_to_value: '',
+      start_date: toDatetimeLocal(now),
+      end_date: toDatetimeLocal(nextWeek),
+      banner_text: ''
+    });
+    setOfferError('');
+    setIsOfferFormOpen(true);
+  };
+
+  const startEditOffer = (offer) => {
+    setEditingOffer(offer);
+    setOfferForm({
+      festival_name: offer.festival_name || 'Custom',
+      title: offer.title,
+      discount_type: offer.discount_type || 'percent',
+      discount_value: String(offer.discount_value),
+      applies_to_type: offer.applies_to_type || 'all',
+      applies_to_value: offer.applies_to_value || '',
+      start_date: toDatetimeLocal(offer.start_date),
+      end_date: toDatetimeLocal(offer.end_date),
+      banner_text: offer.banner_text || ''
+    });
+    setOfferError('');
+    setIsOfferFormOpen(true);
+  };
+
+  const handleOfferSubmit = async (e) => {
+    e.preventDefault();
+    setOfferError('');
+
+    if (!offerForm.title.trim()) {
+      setOfferError('Offer title is required');
+      return;
+    }
+    const val = Number(offerForm.discount_value);
+    if (isNaN(val) || val <= 0) {
+      setOfferError('Discount value must be greater than 0');
+      return;
+    }
+    if (offerForm.discount_type === 'percent' && val > 100) {
+      setOfferError('Percentage discount cannot exceed 100%');
+      return;
+    }
+    if (!offerForm.start_date || !offerForm.end_date) {
+      setOfferError('Both start date and end date are required');
+      return;
+    }
+    if (new Date(offerForm.end_date) <= new Date(offerForm.start_date)) {
+      setOfferError('End date must be after start date');
+      return;
+    }
+    if (offerForm.applies_to_type !== 'all' && !offerForm.applies_to_value) {
+      setOfferError('Please select a target category or item');
+      return;
+    }
+
+    const payload = {
+      festival_name: offerForm.festival_name,
+      title: offerForm.title.trim(),
+      discount_type: offerForm.discount_type,
+      discount_value: val,
+      applies_to_type: offerForm.applies_to_type,
+      applies_to_value: offerForm.applies_to_type === 'all' ? null : offerForm.applies_to_value,
+      start_date: new Date(offerForm.start_date).toISOString(),
+      end_date: new Date(offerForm.end_date).toISOString(),
+      banner_text: offerForm.banner_text.trim()
+    };
+
+    try {
+      const url = editingOffer 
+        ? `${API_BASE}/api/admin/offers/${editingOffer.id}`
+        : `${API_BASE}/api/admin/offers`;
+      const method = editingOffer ? 'PUT' : 'POST';
+
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to save offer');
+      }
+
+      setIsOfferFormOpen(false);
+      fetchOffers();
+      if (onCatalogUpdated) onCatalogUpdated();
+    } catch (err) {
+      setOfferError(err.message);
+    }
+  };
+
+  const handleCloseOffer = async (offerId) => {
+    if (!window.confirm("Are you sure you want to end this offer immediately?")) {
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/offers/${offerId}/close`, {
+        method: 'PATCH'
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to end offer');
+      }
+      fetchOffers();
+      if (onCatalogUpdated) onCatalogUpdated();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleDeleteOffer = async (offerId) => {
+    if (!window.confirm("Are you sure you want to delete this offer?")) {
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/offers/${offerId}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to delete offer');
+      }
+      fetchOffers();
+      if (onCatalogUpdated) onCatalogUpdated();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const getOfferStatus = (offer) => {
+    const now = new Date();
+    const start = new Date(offer.start_date);
+    const end = new Date(offer.end_date);
+
+    if (!offer.is_active || end < now) {
+      return { label: 'Ended', color: '#6B7280', bg: '#F3F4F6', isEndable: false };
+    }
+    if (start > now) {
+      return { label: 'Upcoming', color: '#2563EB', bg: '#EFF6FF', isEndable: true };
+    }
+    return { label: 'Active Now', color: '#16A34A', bg: '#DCFCE7', isEndable: true };
+  };
 
   // Update lead status
   const handleUpdateLeadStatus = async (leadId, newStatus) => {
@@ -136,6 +348,37 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
       }
     } catch (err) {
       console.error('Failed to update lead status', err);
+    }
+  };
+
+  // Delete lead
+  const handleDeleteLead = async (leadId) => {
+    if (!window.confirm('Are you sure you want to remove this lead record?')) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/leads/${leadId}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        setLeads(prev => prev.filter(l => l.id !== leadId));
+      }
+    } catch (err) {
+      console.error('Failed to delete lead', err);
+    }
+  };
+
+  // Delete customer and their leads
+  const handleDeleteCustomer = async (phone) => {
+    if (!window.confirm(`Are you sure you want to remove customer (${phone}) and their associated inquiries from the console?`)) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/customers/${phone}`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        setCustomers(prev => prev.filter(c => c.phone !== phone));
+        setLeads(prev => prev.filter(l => l.customer_phone !== phone));
+      }
+    } catch (err) {
+      console.error('Failed to delete customer', err);
     }
   };
 
@@ -256,7 +499,7 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
               <input
                 id="admin-pass"
                 type="password"
-                placeholder="Enter password (default: admin123)"
+                placeholder={import.meta.env.DEV ? "Enter password (default: admin123)" : "Enter administrator password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 style={{ width: '100%', padding: '0.75rem 1rem', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', outline: 'none' }}
@@ -311,6 +554,7 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
           { id: 'leads', label: 'Incoming Leads' },
           { id: 'customers', label: 'Registered Customers' },
           { id: 'catalog', label: 'Catalog Editor' },
+          { id: 'offers', label: 'Festive Offers' },
           { id: 'analytics', label: 'Dashboard Stats' }
         ].map(tab => (
           <button
@@ -365,33 +609,52 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
                         {new Date(lead.created_at).toLocaleDateString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                       </td>
                       <td style={{ padding: '0.75rem' }}>
-                        <select
-                          value={lead.status}
-                          onChange={(e) => handleUpdateLeadStatus(lead.id, e.target.value)}
-                          style={{
-                            padding: '0.25rem 0.5rem',
-                            borderRadius: '12px',
-                            fontSize: '0.7rem',
-                            fontWeight: 600,
-                            border: '1px solid',
-                            outline: 'none',
-                            cursor: 'pointer',
-                            backgroundColor: 
-                              lead.status === 'Confirmed' ? '#E1F5FE' :
-                              lead.status === 'Contacted' ? '#FFF9C4' :
-                              lead.status === 'Not Interested' ? '#FFEBEE' : '#E8F5E9',
-                            color: 
-                              lead.status === 'Confirmed' ? '#0288D1' :
-                              lead.status === 'Contacted' ? '#FBC02D' :
-                              lead.status === 'Not Interested' ? '#C62828' : '#2E7D32',
-                            borderColor: 'transparent'
-                          }}
-                        >
-                          <option value="New">New</option>
-                          <option value="Contacted">Contacted</option>
-                          <option value="Confirmed">Confirmed</option>
-                          <option value="Not Interested">Not Interested</option>
-                        </select>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                          <select
+                            value={lead.status}
+                            onChange={(e) => handleUpdateLeadStatus(lead.id, e.target.value)}
+                            style={{
+                              padding: '0.25rem 0.5rem',
+                              borderRadius: '12px',
+                              fontSize: '0.7rem',
+                              fontWeight: 600,
+                              border: '1px solid',
+                              outline: 'none',
+                              cursor: 'pointer',
+                              backgroundColor: 
+                                lead.status === 'Confirmed' ? '#E1F5FE' :
+                                lead.status === 'Contacted' ? '#FFF9C4' :
+                                lead.status === 'Not Interested' ? '#FFEBEE' : '#E8F5E9',
+                              color: 
+                                lead.status === 'Confirmed' ? '#0288D1' :
+                                lead.status === 'Contacted' ? '#FBC02D' :
+                                lead.status === 'Not Interested' ? '#C62828' : '#2E7D32',
+                              borderColor: 'transparent'
+                            }}
+                          >
+                            <option value="New">New</option>
+                            <option value="Contacted">Contacted</option>
+                            <option value="Confirmed">Confirmed</option>
+                            <option value="Not Interested">Not Interested</option>
+                          </select>
+                          <button
+                            onClick={() => handleDeleteLead(lead.id)}
+                            title="Delete Lead"
+                            style={{
+                              border: 'none',
+                              background: '#FFF0F0',
+                              cursor: 'pointer',
+                              color: '#C62828',
+                              padding: '0.25rem 0.35rem',
+                              borderRadius: '6px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center'
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -438,23 +701,42 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
                         {c.created_at ? new Date(c.created_at).toLocaleDateString('en-IN', { dateStyle: 'medium' }) : 'N/A'}
                       </td>
                       <td style={{ padding: '0.75rem', textAlign: 'center' }}>
-                        <a 
-                          href={`https://wa.me/${c.phone.replace(/[^0-9]/g, '')}`} 
-                          target="_blank" 
-                          rel="noreferrer"
-                          style={{
-                            display: 'inline-block',
-                            backgroundColor: '#25D366',
-                            color: 'white',
-                            padding: '0.25rem 0.6rem',
-                            borderRadius: '12px',
-                            textDecoration: 'none',
-                            fontSize: '0.7rem',
-                            fontWeight: 600
-                          }}
-                        >
-                          WhatsApp
-                        </a>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
+                          <a 
+                            href={`https://wa.me/91${c.phone.replace(/[^0-9]/g, '').slice(-10)}`} 
+                            target="_blank" 
+                            rel="noreferrer"
+                            style={{
+                              display: 'inline-block',
+                              backgroundColor: '#25D366',
+                              color: 'white',
+                              padding: '0.25rem 0.6rem',
+                              borderRadius: '12px',
+                              textDecoration: 'none',
+                              fontSize: '0.7rem',
+                              fontWeight: 600
+                            }}
+                          >
+                            WhatsApp
+                          </a>
+                          <button
+                            onClick={() => handleDeleteCustomer(c.phone)}
+                            title="Delete Customer"
+                            style={{
+                              border: 'none',
+                              background: '#FFF0F0',
+                              cursor: 'pointer',
+                              color: '#C62828',
+                              padding: '0.25rem 0.4rem',
+                              borderRadius: '6px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center'
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -688,6 +970,418 @@ export default function AdminDashboard({ onClose, onCatalogUpdated }) {
               </>
             )}
           </div>
+
+        </div>
+      )}
+
+      {/* VIEW D: FESTIVE OFFERS MANAGEMENT */}
+      {activeTab === 'offers' && (
+        <div style={{ flexGrow: 1, display: 'flex', flexDirection: 'column' }}>
+          
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: 'var(--dark-plum)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <Sparkles size={16} style={{ color: '#D4A373' }} /> Festive Offers & Seasonal Sales
+              </h3>
+              <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                Launch and close promotional discounts instantly with zero code changes.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+              <button 
+                onClick={fetchOffers} 
+                className="back-button" 
+                style={{ fontSize: '0.75rem', border: 'none', background: 'none', display: 'flex', alignItems: 'center', gap: '0.2rem', padding: '0.25rem 0' }}
+              >
+                <RefreshCw size={12} className={loadingOffers ? 'animate-spin' : ''} /> Refresh
+              </button>
+              <button 
+                onClick={startAddOffer} 
+                style={{
+                  backgroundColor: 'var(--primary)',
+                  color: 'white',
+                  border: 'none',
+                  padding: '0.35rem 0.75rem',
+                  borderRadius: '20px',
+                  fontSize: '0.7rem',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.2rem',
+                  cursor: 'pointer'
+                }}
+              >
+                <Plus size={12} /> New Offer
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Create/Edit Offer Form */}
+          {isOfferFormOpen && (
+            <form onSubmit={handleOfferSubmit} style={{ backgroundColor: 'white', padding: '1rem', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', marginBottom: '1rem' }} className="animate-scale-in">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                <h4 style={{ margin: 0, fontSize: '0.85rem', fontWeight: 700, color: 'var(--dark-plum)' }}>
+                  {editingOffer ? 'Edit Festive Offer' : 'Launch New Festive Offer'}
+                </h4>
+                <button 
+                  type="button" 
+                  onClick={() => setIsOfferFormOpen(false)}
+                  style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              {offerError && (
+                <div style={{ backgroundColor: '#FEE2E2', color: '#B91C1C', padding: '0.5rem', borderRadius: '4px', fontSize: '0.7rem', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                  <AlertCircle size={14} />
+                  <span>{offerError}</span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                
+                {/* Festival Selection & Title */}
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <div style={{ width: '160px' }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Festival / Occasion *</label>
+                    <select
+                      value={offerForm.festival_name}
+                      onChange={(e) => {
+                        const fest = e.target.value;
+                        setOfferForm(prev => ({
+                          ...prev,
+                          festival_name: fest,
+                          title: fest === 'Custom' ? '' : `${fest} Special`
+                        }));
+                      }}
+                      style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }}
+                    >
+                      <option value="Diwali">Diwali</option>
+                      <option value="Holi">Holi</option>
+                      <option value="Eid">Eid</option>
+                      <option value="Raksha Bandhan">Raksha Bandhan</option>
+                      <option value="Navratri">Navratri</option>
+                      <option value="Wedding Season">Wedding Season</option>
+                      <option value="Custom">Custom</option>
+                    </select>
+                  </div>
+
+                  <div style={{ flex: 1 }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>
+                      {offerForm.festival_name === 'Custom' ? 'Custom Offer Title *' : 'Offer Title *'}
+                    </label>
+                    <input 
+                      type="text" 
+                      required 
+                      placeholder={offerForm.festival_name === 'Custom' ? 'e.g. Monsoon Glow Sale' : `${offerForm.festival_name} Special`}
+                      value={offerForm.title} 
+                      onChange={(e) => setOfferForm({ ...offerForm, title: e.target.value })}
+                      style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }} 
+                    />
+                  </div>
+                </div>
+
+                {/* Discount Type & Value */}
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <div style={{ width: '140px' }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Discount Type</label>
+                    <div style={{ display: 'flex', border: '1px solid #CCC', borderRadius: '4px', overflow: 'hidden' }}>
+                      <button
+                        type="button"
+                        onClick={() => setOfferForm({ ...offerForm, discount_type: 'percent' })}
+                        style={{
+                          flex: 1,
+                          padding: '0.4rem',
+                          fontSize: '0.7rem',
+                          fontWeight: 600,
+                          border: 'none',
+                          backgroundColor: offerForm.discount_type === 'percent' ? 'var(--primary)' : 'white',
+                          color: offerForm.discount_type === 'percent' ? 'white' : 'var(--text-main)',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        % Off
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOfferForm({ ...offerForm, discount_type: 'flat' })}
+                        style={{
+                          flex: 1,
+                          padding: '0.4rem',
+                          fontSize: '0.7rem',
+                          fontWeight: 600,
+                          border: 'none',
+                          backgroundColor: offerForm.discount_type === 'flat' ? 'var(--primary)' : 'white',
+                          color: offerForm.discount_type === 'flat' ? 'white' : 'var(--text-main)',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ₹ Flat Off
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ flex: 1 }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>
+                      {offerForm.discount_type === 'percent' ? 'Discount Value (1% to 100%) *' : 'Flat Discount Value (₹) *'}
+                    </label>
+                    <input 
+                      type="number" 
+                      required 
+                      min="1"
+                      max={offerForm.discount_type === 'percent' ? '100' : undefined}
+                      placeholder={offerForm.discount_type === 'percent' ? 'e.g. 60' : 'e.g. 500'}
+                      value={offerForm.discount_value} 
+                      onChange={(e) => setOfferForm({ ...offerForm, discount_value: e.target.value })}
+                      style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }} 
+                    />
+                  </div>
+                </div>
+
+                {/* Scope: Applies To & Specific target */}
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <div style={{ flex: 1 }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Applies To *</label>
+                    <select 
+                      value={offerForm.applies_to_type}
+                      onChange={(e) => setOfferForm({ ...offerForm, applies_to_type: e.target.value, applies_to_value: '' })}
+                      style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }}
+                    >
+                      <option value="all">All Services & Products</option>
+                      <option value="category">A Category</option>
+                      <option value="item">Specific Item</option>
+                    </select>
+                  </div>
+
+                  {offerForm.applies_to_type === 'category' && (
+                    <div style={{ flex: 1 }}>
+                      <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Select Category *</label>
+                      <select 
+                        required
+                        value={offerForm.applies_to_value}
+                        onChange={(e) => setOfferForm({ ...offerForm, applies_to_value: e.target.value })}
+                        style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }}
+                      >
+                        <option value="">-- Choose Category --</option>
+                        {Array.from(new Set([
+                          ...services.map(c => c.category),
+                          ...products.map(c => c.category)
+                        ])).filter(Boolean).map(cat => (
+                          <option key={cat} value={cat}>{cat}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {offerForm.applies_to_type === 'item' && (
+                    <div style={{ flex: 1 }}>
+                      <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Select Specific Item *</label>
+                      <select 
+                        required
+                        value={offerForm.applies_to_value}
+                        onChange={(e) => setOfferForm({ ...offerForm, applies_to_value: e.target.value })}
+                        style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }}
+                      >
+                        <option value="">-- Choose Item --</option>
+                        {[
+                          ...services.flatMap(c => (c.items || []).map(i => ({ ...i, type: 'Service' }))),
+                          ...products.flatMap(c => (c.items || []).map(i => ({ ...i, type: 'Product' }))),
+                          ...academy.map(a => ({ ...a, type: 'Academy' }))
+                        ].map(it => (
+                          <option key={it.id} value={it.id}>{it.name} ({it.price}) [{it.type}]</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Dates */}
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <div style={{ flex: 1 }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Start Date & Time *</label>
+                    <input 
+                      type="datetime-local" 
+                      required 
+                      value={offerForm.start_date} 
+                      onChange={(e) => setOfferForm({ ...offerForm, start_date: e.target.value })}
+                      style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }} 
+                    />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>End Date & Time *</label>
+                    <input 
+                      type="datetime-local" 
+                      required 
+                      value={offerForm.end_date} 
+                      onChange={(e) => setOfferForm({ ...offerForm, end_date: e.target.value })}
+                      style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }} 
+                    />
+                  </div>
+                </div>
+
+                {/* Banner Text */}
+                <div>
+                  <label style={{ fontSize: '0.65rem', fontWeight: 600, display: 'block', marginBottom: '0.2rem' }}>Homepage Banner Text (Optional)</label>
+                  <input 
+                    type="text" 
+                    placeholder="e.g. ✨ Diwali Special: 60% OFF on all Bridal & Hair Styling! Book your slot."
+                    value={offerForm.banner_text} 
+                    onChange={(e) => setOfferForm({ ...offerForm, banner_text: e.target.value })}
+                    style={{ width: '100%', padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', fontSize: '0.75rem' }} 
+                  />
+                </div>
+
+                {/* Submit & Cancel Buttons */}
+                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                  <button 
+                    type="button" 
+                    onClick={() => setIsOfferFormOpen(false)}
+                    style={{ flex: 1, padding: '0.4rem', border: '1px solid #CCC', borderRadius: '4px', backgroundColor: '#F0ECE7', fontSize: '0.75rem', cursor: 'pointer' }}
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    type="submit" 
+                    style={{ flex: 2, padding: '0.4rem', border: 'none', borderRadius: '4px', backgroundColor: 'var(--primary)', color: 'white', fontWeight: 600, fontSize: '0.75rem', cursor: 'pointer' }}
+                  >
+                    {editingOffer ? 'Update Offer' : 'Launch Festive Offer'}
+                  </button>
+                </div>
+
+              </div>
+            </form>
+          )}
+
+          {/* Offers Table */}
+          {loadingOffers ? (
+            <div style={{ display: 'flex', justifyContent: 'center', padding: '3rem 0' }}>
+              <RefreshCw size={24} className="animate-spin" style={{ color: 'var(--primary)' }} />
+            </div>
+          ) : offers.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '3rem 0', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+              No festive offers created yet. Click "+ New Offer" above to launch a sale!
+            </div>
+          ) : (
+            <div className="table-responsive-container" style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', backgroundColor: 'white' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.8rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#F8F5F2', borderBottom: '1px solid var(--border-color)' }}>
+                    <th style={{ padding: '0.75rem' }}>Offer & Festival</th>
+                    <th style={{ padding: '0.75rem' }}>Discount</th>
+                    <th style={{ padding: '0.75rem' }}>Target</th>
+                    <th style={{ padding: '0.75rem' }}>Date Range</th>
+                    <th style={{ padding: '0.75rem', textAlign: 'center' }}>Status</th>
+                    <th style={{ padding: '0.75rem', textAlign: 'center' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {offers.map(offer => {
+                    const status = getOfferStatus(offer);
+                    return (
+                      <tr key={offer.id} style={{ borderBottom: '1px solid #F0ECE7' }}>
+                        <td style={{ padding: '0.75rem' }}>
+                          <div style={{ fontWeight: 600, color: 'var(--dark-plum)' }}>{offer.title}</div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{offer.festival_name}</div>
+                          {offer.banner_text && (
+                            <div style={{ fontSize: '0.65rem', color: 'var(--primary)', fontStyle: 'italic', marginTop: '0.15rem' }}>
+                              "{offer.banner_text}"
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '0.75rem' }}>
+                          <span style={{ 
+                            fontWeight: 700, 
+                            color: '#92400E', 
+                            backgroundColor: '#FEF3C7', 
+                            padding: '0.2rem 0.5rem', 
+                            borderRadius: '4px',
+                            fontSize: '0.75rem'
+                          }}>
+                            {offer.discount_type === 'percent' ? `${offer.discount_value}% OFF` : `₹${offer.discount_value} FLAT`}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.75rem' }}>
+                          <span style={{ fontSize: '0.75rem', textTransform: 'capitalize' }}>
+                            {offer.applies_to_type === 'all' 
+                              ? 'All Services & Products' 
+                              : `${offer.applies_to_type}: ${offer.applies_to_value}`}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.75rem', fontSize: '0.7rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                          <div>{new Date(offer.start_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</div>
+                          <div>to {new Date(offer.end_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+                        </td>
+                        <td style={{ padding: '0.75rem', textAlign: 'center' }}>
+                          <span style={{
+                            backgroundColor: status.bg,
+                            color: status.color,
+                            padding: '0.2rem 0.55rem',
+                            borderRadius: '12px',
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                            display: 'inline-block'
+                          }}>
+                            {status.label}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.75rem', textAlign: 'center' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            {status.isEndable && (
+                              <button
+                                onClick={() => handleCloseOffer(offer.id)}
+                                style={{
+                                  backgroundColor: '#DC2626',
+                                  color: 'white',
+                                  border: 'none',
+                                  padding: '0.25rem 0.6rem',
+                                  borderRadius: '4px',
+                                  fontSize: '0.68rem',
+                                  fontWeight: 600,
+                                  cursor: 'pointer'
+                                }}
+                                title="End Sale Now immediately"
+                              >
+                                End Sale Now
+                              </button>
+                            )}
+                            <button
+                              onClick={() => startEditOffer(offer)}
+                              style={{
+                                backgroundColor: '#F0ECE7',
+                                color: 'var(--text-main)',
+                                border: 'none',
+                                padding: '0.25rem 0.45rem',
+                                borderRadius: '4px',
+                                cursor: 'pointer'
+                              }}
+                              title="Edit Offer"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteOffer(offer.id)}
+                              style={{
+                                backgroundColor: '#FEE2E2',
+                                color: '#DC2626',
+                                border: 'none',
+                                padding: '0.25rem 0.45rem',
+                                borderRadius: '4px',
+                                cursor: 'pointer'
+                              }}
+                              title="Delete Offer"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
 
         </div>
       )}

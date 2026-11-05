@@ -32,10 +32,9 @@ export default function LoginModal({ onLoginSuccess }) {
       return;
     }
 
-    // Basic Indian phone number verification (10 digits)
-    const phoneRegex = /^[6-9]\d{9}$/;
-    if (!phoneRegex.test(phone)) {
-      setError('Please enter a valid 10-digit Indian phone number.');
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    if (cleanPhone.length !== 10) {
+      setError('Please enter a 10-digit phone number.');
       return;
     }
 
@@ -44,7 +43,7 @@ export default function LoginModal({ onLoginSuccess }) {
       const response = await fetch(`${API_BASE}/api/auth/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phone.trim() })
+        body: JSON.stringify({ phone: cleanPhone })
       });
       
       const data = await response.json();
@@ -94,11 +93,13 @@ export default function LoginModal({ onLoginSuccess }) {
 
     setLoading(true);
 
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+
     try {
       const response = await fetch(`${API_BASE}/api/auth/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phone.trim(), code: enteredOtp, name: name.trim() })
+        body: JSON.stringify({ phone: cleanPhone, code: enteredOtp, name: name.trim() })
       });
 
       const data = await response.json();
@@ -123,11 +124,13 @@ export default function LoginModal({ onLoginSuccess }) {
     setOtp(['', '', '', '']);
     setError('');
     
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+
     try {
       const response = await fetch(`${API_BASE}/api/auth/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: phone.trim() })
+        body: JSON.stringify({ phone: cleanPhone })
       });
       const data = await response.json();
       if (!response.ok) {
@@ -183,7 +186,11 @@ export default function LoginModal({ onLoginSuccess }) {
                   type="tel"
                   placeholder="98765 43210"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').substring(0, 10))}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/\D/g, '');
+                    const clean = raw.length > 10 ? raw.slice(-10) : raw;
+                    setPhone(clean);
+                  }}
                   className="form-input"
                   style={{ paddingLeft: '5rem' }}
                   required
@@ -203,10 +210,12 @@ export default function LoginModal({ onLoginSuccess }) {
           </form>
         ) : (
           <form onSubmit={handleVerifyOTP} className="login-form">
-            <div className="otp-demo-alert">
-              <ShieldCheck size={16} />
-              <span>Demo OTP code is <strong>1234</strong></span>
-            </div>
+            {import.meta.env.DEV && (
+              <div className="otp-demo-alert">
+                <ShieldCheck size={16} />
+                <span>Demo OTP code is <strong>1234</strong></span>
+              </div>
+            )}
 
             <div className="form-group">
               <label className="form-label" style={{ textAlign: 'center', display: 'block', marginBottom: '0.5rem' }}>

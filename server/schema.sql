@@ -70,3 +70,19 @@ CREATE TABLE IF NOT EXISTS otps (
   expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
+
+-- Festive Offers Table
+CREATE TABLE IF NOT EXISTS offers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title VARCHAR(150) NOT NULL,
+  festival_name VARCHAR(100) NOT NULL,
+  discount_type VARCHAR(20) NOT NULL, -- 'percent' or 'flat'
+  discount_value NUMERIC NOT NULL,
+  applies_to_type VARCHAR(20) NOT NULL, -- 'all', 'category', 'item'
+  applies_to_value VARCHAR(150),
+  start_date TIMESTAMP WITH TIME ZONE NOT NULL,
+  end_date TIMESTAMP WITH TIME ZONE NOT NULL,
+  is_active BOOLEAN DEFAULT TRUE,
+  banner_text TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);

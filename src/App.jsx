@@ -38,6 +38,7 @@ function App() {
   const [servicesData, setServicesData] = useState([]);
   const [productsData, setProductsData] = useState([]);
   const [academyData, setAcademyData] = useState([]);
+  const [activeOffers, setActiveOffers] = useState([]);
 
   // Session management
   const [currentUser, setCurrentUser] = useState(null);
@@ -59,26 +60,36 @@ function App() {
   // Shop Category Filter ('All', 'Hair', 'Skin', 'Makeup')
   const [shopFilter, setShopFilter] = useState('All');
 
-  // Toggle state to open Owner Admin Dashboard view (initialize directly from URL path)
-  const [isAdminView, setIsAdminView] = useState(window.location.pathname === '/admin');
+  const isAdminPath = () => {
+    const path = window.location.pathname.toLowerCase().replace(/\\/g, '/');
+    const hash = window.location.hash.toLowerCase();
+    return path.endsWith('/admin') || path.includes('/admin/') || hash.includes('admin') || path.includes('%5cadmin');
+  };
+
+  // Toggle state to open Owner Admin Dashboard view (initialize directly from URL path or hash fallback)
+  const [isAdminView, setIsAdminView] = useState(isAdminPath());
 
   useEffect(() => {
-    // Listen for browser navigation changes (Back/Forward buttons)
-    const handlePopState = () => {
-      setIsAdminView(window.location.pathname === '/admin');
+    // Listen for browser navigation changes (Back/Forward buttons & hash changes)
+    const handleLocationChange = () => {
+      setIsAdminView(isAdminPath());
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', handleLocationChange);
+    window.addEventListener('hashchange', handleLocationChange);
+    return () => {
+      window.removeEventListener('popstate', handleLocationChange);
+      window.removeEventListener('hashchange', handleLocationChange);
+    };
   }, []);
 
   // Keep browser url bar path updated depending on admin console visibility state
   useEffect(() => {
     if (isAdminView) {
-      if (window.location.pathname !== '/admin') {
+      if (!isAdminPath()) {
         window.history.pushState(null, '', '/admin');
       }
     } else {
-      if (window.location.pathname === '/admin') {
+      if (isAdminPath()) {
         window.history.pushState(null, '', '/');
       }
     }
@@ -101,6 +112,7 @@ function App() {
   ];
 
   useEffect(() => {
+    if (bannerImages.length === 0) return;
     const timer = setInterval(() => {
       setCurrentSlide((prev) => (prev + 1) % bannerImages.length);
     }, 4500); // transition every 4.5 seconds
@@ -109,11 +121,13 @@ function App() {
 
   const handleNextSlide = (e) => {
     e.stopPropagation();
+    if (bannerImages.length === 0) return;
     setCurrentSlide((prev) => (prev + 1) % bannerImages.length);
   };
 
   const handlePrevSlide = (e) => {
     e.stopPropagation();
+    if (bannerImages.length === 0) return;
     setCurrentSlide((prev) => (prev - 1 + bannerImages.length) % bannerImages.length);
   };
 
@@ -127,36 +141,105 @@ function App() {
       ]);
 
       const [services, products, academy] = await Promise.all([
-        servicesRes.json(),
-        productsRes.json(),
-        academyRes.json()
+        servicesRes.ok ? servicesRes.json() : [],
+        productsRes.ok ? productsRes.json() : [],
+        academyRes.ok ? academyRes.json() : []
       ]);
 
-      // Sort categories: Hair Styling first, Makeup Services second (just to the right in the grid)
-      const orderedServices = [];
-      const hairCat = services.find(cat => cat.category === 'Hair Styling');
-      const makeupCat = services.find(cat => cat.category === 'Makeup Services');
-      
-      if (hairCat) orderedServices.push(hairCat);
-      if (makeupCat) orderedServices.push(makeupCat);
-      
-      services.forEach(cat => {
-        if (cat.category !== 'Hair Styling' && cat.category !== 'Makeup Services') {
-          orderedServices.push(cat);
-        }
-      });
+      if (Array.isArray(services)) {
+        // Sort categories: Hair Styling first, Makeup Services second (just to the right in the grid)
+        const orderedServices = [];
+        const hairCat = services.find(cat => cat.category === 'Hair Styling');
+        const makeupCat = services.find(cat => cat.category === 'Makeup Services');
+        
+        if (hairCat) orderedServices.push(hairCat);
+        if (makeupCat) orderedServices.push(makeupCat);
+        
+        services.forEach(cat => {
+          if (cat.category !== 'Hair Styling' && cat.category !== 'Makeup Services') {
+            orderedServices.push(cat);
+          }
+        });
 
-      setServicesData(orderedServices);
-      setProductsData(products);
-      setAcademyData(academy);
+        setServicesData(orderedServices);
+      }
+      if (Array.isArray(products)) setProductsData(products);
+      if (Array.isArray(academy)) setAcademyData(academy);
     } catch (err) {
       console.error('Failed to load catalog from server', err);
     }
   };
 
+  // Fetch active festive offers from public endpoint
+  const fetchActiveOffers = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/offers/active`);
+      if (res.ok) {
+        const data = await res.json();
+        setActiveOffers(data);
+      }
+    } catch (err) {
+      console.error('Failed to load active offers from server', err);
+    }
+  };
+
   useEffect(() => {
     fetchCatalog();
+    fetchActiveOffers();
   }, []);
+
+  // Edge-case safe offer matching: selects single highest discount, no stacking
+  const getBestOfferForItem = (item, categoryName) => {
+    if (!activeOffers || activeOffers.length === 0 || !item || !item.price) return null;
+
+    const rawPriceNum = parseFloat(String(item.price).replace(/[^0-9.]/g, ''));
+    if (isNaN(rawPriceNum) || rawPriceNum <= 0) return null;
+
+    let bestOffer = null;
+    let maxSavings = 0;
+
+    for (const offer of activeOffers) {
+      const appliesType = offer.applies_to_type;
+      const appliesVal = offer.applies_to_value;
+
+      let matches = false;
+      if (appliesType === 'all') {
+        matches = true;
+      } else if (appliesType === 'category') {
+        const targetCat = (appliesVal || '').toLowerCase();
+        if (categoryName && categoryName.toLowerCase() === targetCat) {
+          matches = true;
+        } else if (item.category && item.category.toLowerCase() === targetCat) {
+          matches = true;
+        }
+      } else if (appliesType === 'item') {
+        if (appliesVal && (item.id === appliesVal || item.name.toLowerCase() === appliesVal.toLowerCase())) {
+          matches = true;
+        }
+      }
+
+      if (matches) {
+        const val = parseFloat(offer.discount_value);
+        let savings = 0;
+        if (offer.discount_type === 'percent') {
+          savings = (rawPriceNum * val) / 100;
+        } else {
+          savings = Math.min(rawPriceNum, val);
+        }
+
+        if (savings > maxSavings) {
+          maxSavings = savings;
+          bestOffer = {
+            ...offer,
+            savings,
+            discountedPrice: Math.max(0, Math.round(rawPriceNum - savings))
+          };
+        }
+      }
+    }
+
+    return bestOffer;
+  };
 
   // Load user session on mount
   useEffect(() => {
@@ -164,27 +247,37 @@ function App() {
     const savedToken = localStorage.getItem('charmis_token');
     
     if (savedUser && savedToken) {
-      const parsedUser = JSON.parse(savedUser);
-      setCurrentUser(parsedUser);
-      setAuthToken(savedToken);
+      try {
+        const parsedUser = JSON.parse(savedUser);
+        if (parsedUser && parsedUser.phone) {
+          setCurrentUser(parsedUser);
+          setAuthToken(savedToken);
 
-      // Fetch favorites from database
-      const fetchFavorites = async () => {
-        try {
-          const res = await fetch(`${API_BASE}/api/favorites`, {
-            headers: {
-              'Authorization': `Bearer ${savedToken}`
+          // Fetch favorites from database
+          const fetchFavorites = async () => {
+            try {
+              const res = await fetch(`${API_BASE}/api/favorites`, {
+                headers: {
+                  'Authorization': `Bearer ${savedToken}`
+                }
+              });
+              if (res.ok) {
+                const list = await res.json();
+                if (Array.isArray(list)) setFavorites(list);
+              }
+            } catch (err) {
+              console.error('Failed to fetch favorites from server', err);
             }
-          });
-          if (res.ok) {
-            const list = await res.json();
-            setFavorites(list);
-          }
-        } catch (err) {
-          console.error('Failed to fetch favorites from server', err);
+          };
+          fetchFavorites();
+        } else {
+          localStorage.removeItem('charmis_user');
+          localStorage.removeItem('charmis_token');
         }
-      };
-      fetchFavorites();
+      } catch (parseErr) {
+        localStorage.removeItem('charmis_user');
+        localStorage.removeItem('charmis_token');
+      }
     }
     setLoadingSession(false);
   }, []);
@@ -292,6 +385,8 @@ function App() {
     }
 
     const depositAmount = item.id === 'academy_bridal' ? 1000 : 500;
+    const clientPhone = currentUser ? currentUser.phone : '9821463210';
+    const clientName = currentUser ? currentUser.name : 'Guest';
     
     const options = {
       key: 'rzp_test_charmisdevkey123', // Dummy test key for sandbox checkout simulation
@@ -307,7 +402,7 @@ function App() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              customer_phone: currentUser.phone,
+              customer_phone: clientPhone,
               item_name: item.name,
               category: 'Makeup Academy',
               price: item.price,
@@ -319,7 +414,7 @@ function App() {
           alert(`Payment Successful! Your deposit of ₹${depositAmount} has been logged in the database. Redirecting to WhatsApp to lock the date...`);
           
           // Open WhatsApp with confirmation message containing payment ID
-          const messageText = `Hi, I'm ${currentUser.name}. I've successfully paid the reservation deposit of ₹${depositAmount} (Payment ID: ${response.razorpay_payment_id}) for ${item.name}. Please lock my slot!`;
+          const messageText = `Hi, I'm ${clientName}. I've successfully paid the reservation deposit of ₹${depositAmount} (Payment ID: ${response.razorpay_payment_id}) for ${item.name}. Please lock my slot!`;
           const whatsappUrl = `https://wa.me/919821463210?text=${encodeURIComponent(messageText)}`;
           window.open(whatsappUrl, '_blank');
         } catch (err) {
@@ -327,8 +422,8 @@ function App() {
         }
       },
       prefill: {
-        name: currentUser.name,
-        contact: currentUser.phone
+        name: clientName,
+        contact: clientPhone
       },
       theme: {
         color: '#D4A373' // Brand gold color
@@ -343,16 +438,21 @@ function App() {
   const handleSkipToWhatsAppEnquiry = async (item) => {
     setDepositModalItem(null); // Close modal
     
+    const clientPhone = currentUser ? currentUser.phone : '9821463210';
+    const clientName = currentUser ? currentUser.name : 'Guest';
+    const offer = getBestOfferForItem(item, 'Makeup Academy');
+    const finalPrice = offer ? `₹${offer.discountedPrice}` : item.price;
+
     // Log lead with payment_status = Pending
     try {
       await fetch(`${API_BASE}/api/leads`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          customer_phone: currentUser.phone,
+          customer_phone: clientPhone,
           item_name: item.name,
           category: 'Makeup Academy',
-          price: item.price,
+          price: finalPrice,
           payment_status: 'Pending'
         })
       });
@@ -361,7 +461,10 @@ function App() {
     }
 
     const studioPhone = '919821463210';
-    const messageText = `Hi, I'm ${currentUser.name}. I'd like to enquire about the ${item.name} at Charmis Bridal Studio.`;
+    const offerNote = offer 
+      ? ` — ${offer.title}: ${offer.discount_type === 'percent' ? `${offer.discount_value}%` : `₹${offer.discount_value}`} off applied.` 
+      : '';
+    const messageText = `Hi, I'm ${clientName}. I'd like to enquire about the ${item.name} at Charmis Bridal Studio${offerNote}`;
     const whatsappUrl = `https://wa.me/${studioPhone}?text=${encodeURIComponent(messageText)}`;
     window.open(whatsappUrl, '_blank');
   };
@@ -375,6 +478,10 @@ function App() {
       setDepositModalItem(item);
       return;
     }
+
+    const categoryName = item.category || (type === 'academy' ? 'Makeup Academy' : 'General');
+    const offer = getBestOfferForItem(item, categoryName);
+    const finalPrice = offer ? `₹${offer.discountedPrice}` : item.price;
     
     // Log standard lead to database
     try {
@@ -384,8 +491,8 @@ function App() {
         body: JSON.stringify({
           customer_phone: currentUser.phone,
           item_name: item.name,
-          category: item.category || (type === 'academy' ? 'Makeup Academy' : 'General'),
-          price: item.price
+          category: categoryName,
+          price: finalPrice
         })
       });
     } catch (err) {
@@ -394,7 +501,10 @@ function App() {
 
     const studioPhone = '919821463210';
     const actionWord = type === 'academy' ? 'enquire about' : 'book';
-    const messageText = `Hi, I'm ${currentUser.name}. I'd like to ${actionWord} ${item.name} at Charmis Bridal Studio.`;
+    const offerNote = offer 
+      ? ` — ${offer.title}: ${offer.discount_type === 'percent' ? `${offer.discount_value}%` : `₹${offer.discount_value}`} off applied.` 
+      : '';
+    const messageText = `Hi, I'm ${currentUser.name}. I'd like to ${actionWord} ${item.name} at Charmis Bridal Studio${offerNote}`;
     
     const whatsappUrl = `https://wa.me/${studioPhone}?text=${encodeURIComponent(messageText)}`;
     window.open(whatsappUrl, '_blank');
@@ -406,25 +516,34 @@ function App() {
 
     // Log all selected items as leads in database
     try {
-      await Promise.all(selectedItems.map(item => 
-        fetch(`${API_BASE}/api/leads`, {
+      await Promise.all(selectedItems.map(item => {
+        const offer = getBestOfferForItem(item, item.category);
+        const finalPrice = offer ? `₹${offer.discountedPrice}` : item.price;
+        return fetch(`${API_BASE}/api/leads`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             customer_phone: currentUser.phone,
             item_name: item.name,
             category: item.category,
-            price: item.price
+            price: finalPrice
           })
-        })
-      ));
+        });
+      }));
     } catch (err) {
       console.error('Failed to log package leads to database', err);
     }
 
     const studioPhone = '919821463210';
-    const itemsText = selectedItems.map(item => `${item.category} (${item.name})`).join(', ');
-    const messageText = `Hi, I'm ${currentUser.name}. I'd like to enquire about: ${itemsText}.`;
+    const itemsText = selectedItems.map(item => {
+      const offer = getBestOfferForItem(item, item.category);
+      if (offer) {
+        return `${item.category} (${item.name} — ${offer.title}: ${offer.discount_type === 'percent' ? `${offer.discount_value}%` : `₹${offer.discount_value}`} off)`;
+      }
+      return `${item.category} (${item.name})`;
+    }).join(', ');
+    const clientName = currentUser ? currentUser.name : 'Guest';
+    const messageText = `Hi, I'm ${clientName}. I'd like to enquire about: ${itemsText}.`;
 
     const whatsappUrl = `https://wa.me/${studioPhone}?text=${encodeURIComponent(messageText)}`;
     window.open(whatsappUrl, '_blank');
@@ -440,12 +559,12 @@ function App() {
   const findItemById = (id) => {
     // 1. Check services
     for (const cat of servicesData) {
-      const found = cat.items.find(item => item.id === id);
+      const found = (cat.items || []).find(item => item.id === id);
       if (found) return { ...found, type: 'service', category: cat.category };
     }
     // 2. Check products
     for (const cat of productsData) {
-      const found = cat.items.find(item => item.id === id);
+      const found = (cat.items || []).find(item => item.id === id);
       if (found) return { ...found, type: 'product', category: cat.category };
     }
     // 3. Check academy
@@ -465,8 +584,8 @@ function App() {
 
   return (
     <div className="app-container">
-      {/* Simulation Login modal when no user is logged in */}
-      {!currentUser && <LoginModal onLoginSuccess={handleLogin} />}
+      {/* Simulation Login modal when no user is logged in (hidden during admin console view) */}
+      {!currentUser && !isAdminView && <LoginModal onLoginSuccess={handleLogin} />}
 
       {/* Advance Deposit Dialog Modal */}
       {depositModalItem && (
@@ -540,11 +659,55 @@ function App() {
         onAdminClick={() => setIsAdminView(true)}
       />
 
+      {/* Festive Offers Promotional Banner */}
+      {activeOffers.length > 0 && (
+        <div 
+          className="festive-banner animate-fade-in"
+          style={{
+            background: 'linear-gradient(90deg, #92400E 0%, #D97706 50%, #92400E 100%)',
+            color: 'white',
+            padding: '0.65rem 1rem',
+            textAlign: 'center',
+            fontSize: '0.82rem',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '0.5rem',
+            boxShadow: '0 2px 8px rgba(146, 64, 14, 0.25)',
+            letterSpacing: '0.02em',
+            flexWrap: 'wrap'
+          }}
+        >
+          <Sparkles size={16} style={{ color: '#FDE68A' }} className="animate-pulse" />
+          <span>
+            {activeOffers[0].banner_text || 
+              `${activeOffers[0].discount_value}${activeOffers[0].discount_type === 'percent' ? '%' : '₹'} off on ${activeOffers[0].applies_to_value || 'all services'}`
+            }
+          </span>
+          <span style={{
+            backgroundColor: 'rgba(255, 255, 255, 0.25)',
+            padding: '0.15rem 0.55rem',
+            borderRadius: '12px',
+            fontSize: '0.7rem',
+            fontWeight: 700,
+            textTransform: 'uppercase',
+            letterSpacing: '0.04em'
+          }}>
+            {activeOffers[0].title}
+          </span>
+          <Sparkles size={16} style={{ color: '#FDE68A' }} className="animate-pulse" />
+        </div>
+      )}
+
       {/* Admin Dashboard overlay */}
       {isAdminView && (
         <AdminDashboard 
           onClose={() => setIsAdminView(false)} 
-          onCatalogUpdated={fetchCatalog} 
+          onCatalogUpdated={() => {
+            fetchCatalog();
+            fetchActiveOffers();
+          }} 
         />
       )}
 
@@ -645,7 +808,7 @@ function App() {
                             <IconComponent size={24} />
                           </div>
                           <span className="category-card-title">{cat.category}</span>
-                          <span className="category-card-count">{cat.items.length} services</span>
+                          <span className="category-card-count">{(cat.items || []).length} services</span>
                         </button>
                       );
                     })}
@@ -662,20 +825,19 @@ function App() {
                 </div>
 
                 <div className="shop-grid animate-fade-in">
-                  {servicesData
-                    .find(cat => cat.category === activeCategory)
-                    ?.items.map((item) => (
-                      <ServiceCard
-                        key={item.id}
-                        item={item}
-                        category={activeCategory}
-                        isFavorite={favorites.includes(item.id)}
-                        onToggleFavorite={() => handleToggleFavorite(item.id)}
-                        isSelected={selectedItems.some(sel => sel.id === item.id)}
-                        onToggleSelect={() => handleToggleSelect({ ...item, category: activeCategory })}
-                        onBookNow={() => handleIndividualBook({ ...item, category: activeCategory }, 'service')}
-                      />
-                    ))}
+                  {(servicesData.find(cat => cat.category === activeCategory)?.items || []).map((item) => (
+                    <ServiceCard
+                      key={item.id}
+                      item={item}
+                      category={activeCategory}
+                      isFavorite={favorites.includes(item.id)}
+                      onToggleFavorite={() => handleToggleFavorite(item.id)}
+                      isSelected={selectedItems.some(sel => sel.id === item.id)}
+                      onToggleSelect={() => handleToggleSelect({ ...item, category: activeCategory })}
+                      onBookNow={() => handleIndividualBook({ ...item, category: activeCategory }, 'service')}
+                      offer={getBestOfferForItem(item, activeCategory)}
+                    />
+                  ))}
                 </div>
               </>
             )}
@@ -714,7 +876,7 @@ function App() {
                   {productsData
                     .filter(cat => shopFilter === 'All' || cat.category === shopFilter)
                     .flatMap(cat => 
-                      cat.items.map(item => (
+                      (cat.items || []).map(item => (
                         <ProductCard
                           key={item.id}
                           item={item}
@@ -723,7 +885,8 @@ function App() {
                           onToggleFavorite={() => handleToggleFavorite(item.id)}
                           isSelected={selectedItems.some(sel => sel.id === item.id)}
                           onToggleSelect={() => handleToggleSelect({ ...item, category: `Shop (${cat.category})` })}
-                          onBookNow={() => handleIndividualBook({ ...item, name: `Shop Product: ${item.name}` }, 'product')}
+                          onBookNow={() => handleIndividualBook({ ...item, category: cat.category, name: `Shop Product: ${item.name}` }, 'product')}
+                          offer={getBestOfferForItem(item, cat.category)}
                         />
                       ))
                     )}
@@ -761,6 +924,7 @@ function App() {
                       isSelected={selectedItems.some(sel => sel.id === course.id)}
                       onToggleSelect={() => handleToggleSelect({ ...course, category: 'Makeup Academy' })}
                       onEnquire={() => handleIndividualBook(course, 'academy')}
+                      offer={getBestOfferForItem(course, 'Makeup Academy')}
                     />
                   ))}
                 </div>
@@ -807,6 +971,7 @@ function App() {
                         isSelected={selectedItems.some(sel => sel.id === itemInfo.id)}
                         onToggleSelect={() => handleToggleSelect({ ...itemInfo, category: itemInfo.category })}
                         onBookNow={() => handleIndividualBook({ ...itemInfo, category: itemInfo.category }, 'service')}
+                        offer={getBestOfferForItem(itemInfo, itemInfo.category)}
                       />
                     );
                   } else if (itemInfo.type === 'product') {
@@ -819,7 +984,8 @@ function App() {
                         onToggleFavorite={() => handleToggleFavorite(itemInfo.id)}
                         isSelected={selectedItems.some(sel => sel.id === itemInfo.id)}
                         onToggleSelect={() => handleToggleSelect({ ...itemInfo, category: `Shop (${itemInfo.category})` })}
-                        onBookNow={() => handleIndividualBook({ ...itemInfo, name: `Shop Product: ${itemInfo.name}` }, 'product')}
+                        onBookNow={() => handleIndividualBook({ ...itemInfo, category: itemInfo.category, name: `Shop Product: ${itemInfo.name}` }, 'product')}
+                        offer={getBestOfferForItem(itemInfo, itemInfo.category)}
                       />
                     );
                   } else if (itemInfo.type === 'academy') {
@@ -832,6 +998,7 @@ function App() {
                         isSelected={selectedItems.some(sel => sel.id === itemInfo.id)}
                         onToggleSelect={() => handleToggleSelect({ ...itemInfo, category: 'Makeup Academy' })}
                         onEnquire={() => handleIndividualBook(itemInfo, 'academy')}
+                        offer={getBestOfferForItem(itemInfo, 'Makeup Academy')}
                       />
                     );
                   }
